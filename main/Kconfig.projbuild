@@ -54,4 +54,36 @@ menu "ESP-SDR transport"
         default 12 if IDF_TARGET_ESP32C5
         default 44
 
+    config ESP_SDR_OLED_ENABLED
+        bool "Stand-alone spectrum/waterfall on a 128x64 SSD1306 OLED"
+        depends on IDF_TARGET_ESP32C5
+        default n
+        help
+            ESP32-C5 boards with a 1.3 inch 128x64 SSD1306 OLED. While no
+            serial host holds the lease, the receiver draws a live spectrum
+            and waterfall. If no panel answers on I2C the feature stays idle.
+            The I2C GPIOs are removed from browser GPIO control.
+            See docs/displays.md (sdkconfig.defaults.esp32c5-oled).
+
+    config ESP_SDR_OLED_SDA
+        int "OLED I2C SDA GPIO"
+        depends on ESP_SDR_OLED_ENABLED
+        default 2
+
+    config ESP_SDR_OLED_SCL
+        int "OLED I2C SCL GPIO"
+        depends on ESP_SDR_OLED_ENABLED
+        default 3
+
+    config ESP_SDR_OLED_COLUMN_OFFSET
+        int "First visible OLED column (2 for SH1106)"
+        depends on ESP_SDR_OLED_ENABLED
+        range 0 4
+        default 0
+
+    config ESP_SDR_OLED_FLIP
+        bool "Rotate the OLED image by 180 degrees"
+        depends on ESP_SDR_OLED_ENABLED
+        default n
+
 endmenu

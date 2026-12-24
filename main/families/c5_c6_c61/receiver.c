@@ -28,6 +28,9 @@
 #include "burst_gpio.h"
 #include "burst_version.h"
 #include "spectrum.h"
+#if CONFIG_ESP_SDR_OLED_ENABLED
+#include "oled_waterfall.h"
+#endif
 #if CONFIG_IDF_TARGET_ESP32C61 || CONFIG_IDF_TARGET_ESP32C6
 #include "ring_capture.h"
 #endif
@@ -134,10 +137,15 @@ extern unsigned phy_chip_i2c_readReg(unsigned, unsigned, unsigned);
 extern void phy_i2c_writeReg(unsigned, unsigned, unsigned, unsigned);
 static bool probe_capture;
 #endif
+/* The OLED loop captures without a host; keep its failures off the wire. */
+static bool capture_quiet;
+static void capture_error(const char *s) {
+    if (!capture_quiet) reply(s);
+}
 static bool acquire_iq(unsigned n, unsigned divider, unsigned *capture_us) {
 #if CONFIG_IDF_TARGET_ESP32C6
     if (divider != 0 && divider != 1 && divider != 6) {
-        reply("ERR rate\n");
+        capture_error("ERR rate\n");
         return false;
     }
 #endif
@@ -189,18 +197,18 @@ static bool acquire_iq(unsigned n, unsigned divider, unsigned *capture_us) {
     REG_WRITE(SRAM_OWNER_REG, owner);
     rx_analog_restore(analog_saved);
     if (!done) {
-        reply("ERR capture_timeout\n");
+        capture_error("ERR capture_timeout\n");
         return false;
     }
     for (unsigned j = 0; j < n; j++) {
         if (IQ_BUFFER[j] == 0xa5a0055au) {
-            reply("ERR capture_timeout\n");
+            capture_error("ERR capture_timeout\n");
             return false;
         }
     }
     for (unsigned j = 0; j < 4; j++) {
         if (IQ_BUFFER[n + j] != (0x5a5aa5a5u ^ j)) {
-            reply("ERR capture_overrun\n");
+            capture_error("ERR capture_overrun\n");
             return false;
         }
     }
@@ -213,6 +221,51 @@ static bool spectrum_acquire(unsigned n, unsigned rate, const uint32_t **data, u
     *data = IQ_BUFFER;
     return ok;
 }
+
+#if CONFIG_ESP_SDR_OLED_ENABLED
+/* While no host holds the lease, the stand-alone display uses the widest C5
+ * PHY bandwidth path (mode 1, about 48 MHz). Restore the host's BANDWIDTH and
+ * ALPF choices before any host command runs. */
+static bool display_mode;
+static unsigned display_saved_channel_mode;
+static int display_saved_analog_filter;
+static void display_mode_enter(void) {
+    if (display_mode) return;
+    display_saved_channel_mode = rx_channel_mode;
+    display_saved_analog_filter = rx_analog_filter;
+    rx_channel_mode = rx_bandwidth_phy_mode(0);
+    rx_analog_filter = (int)rx_bandwidth_dcap(0);
+    rx_ready = false;
+    capture_quiet = true;
+    display_mode = true;
+}
+static void display_mode_leave(void) {
+    if (!display_mode) return;
+    rx_channel_mode = display_saved_channel_mode;
+    rx_analog_filter = display_saved_analog_filter;
+    rx_ready = false;
+    capture_quiet = false;
+    display_mode = false;
+}
+static bool oled_acquire(unsigned n, unsigned rate, const uint32_t **data, unsigned *elapsed) {
+    return spectrum_acquire(n, rate, data, elapsed);
+}
+static void oled_retune(unsigned mhz) {
+    if (frequency_valid(mhz)) {
+        frequency_mhz = mhz;
+        rx_ready = false;
+    }
+}
+static void oled_idle(bool host_active) {
+    if (host_active) {
+        display_mode_leave();
+        oled_waterfall_step(frequency_mhz, true, oled_acquire, oled_retune);
+    } else {
+        display_mode_enter();
+        oled_waterfall_step(frequency_mhz, false, oled_acquire, oled_retune);
+    }
+}
+#endif
 
 #include "ring_probe.h"
 
@@ -310,6 +363,9 @@ void app_main(void) {
     (void)usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(100));
     ESP_ERROR_CHECK(usb_serial_jtag_driver_uninstall());
     burst_serial_init();
+#if CONFIG_ESP_SDR_OLED_ENABLED
+    if (oled_waterfall_init(frequency_mhz)) burst_serial_set_idle(oled_idle);
+#endif
     burst_serial_serve(handle_command);
 }
 
@@ -321,6 +377,9 @@ static void handle_command(char *line) {
     if (burst_gpio_command(line)) return;
 #ifdef RING_PROBE
     if (ring_probe_command(line)) return;
+#endif
+#if CONFIG_ESP_SDR_OLED_ENABLED
+    if (oled_waterfall_command(line)) return;
 #endif
 #if CONFIG_IDF_TARGET_ESP32C61 || CONFIG_IDF_TARGET_ESP32C6
     if (ring_test(line)) return;
@@ -347,6 +406,9 @@ static void handle_command(char *line) {
             " ALPF"
 #if CONFIG_ESP_SDR_UART_ENABLED
             " DUALSERIAL"
+#endif
+#if CONFIG_ESP_SDR_OLED_ENABLED
+            " OLED"
 #endif
             "\n");
     }

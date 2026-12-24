@@ -50,6 +50,9 @@ static uint64_t excluded_pins(void) {
 #if CONFIG_ESP_SDR_UART_ENABLED
     mask |= PIN(CONFIG_ESP_SDR_UART_TX_PIN) | PIN(CONFIG_ESP_SDR_UART_RX_PIN);
 #endif
+#if CONFIG_ESP_SDR_OLED_ENABLED
+    mask |= PIN(CONFIG_ESP_SDR_OLED_SDA) | PIN(CONFIG_ESP_SDR_OLED_SCL);
+#endif
     return mask;
 }
 
