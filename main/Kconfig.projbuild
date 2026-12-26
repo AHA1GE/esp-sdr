@@ -55,14 +55,15 @@ menu "ESP-SDR transport"
         default 44
 
     config ESP_SDR_OLED_ENABLED
-        bool "Stand-alone spectrum/waterfall on a 128x64 SSD1306 OLED"
+        bool "Stand-alone 5.8 GHz Raceband VTX monitor on a 128x64 SSD1306 OLED"
         depends on IDF_TARGET_ESP32C5
         default n
         help
-            ESP32-C5 boards with a 1.3 inch 128x64 SSD1306 OLED. While no
-            serial host holds the lease, the receiver draws a live spectrum
-            and waterfall. If no panel answers on I2C the feature stays idle.
-            The I2C GPIOs are removed from browser GPIO control.
+            ESP32-C5 boards with a 128x64 SSD1306 OLED. While no serial host
+            holds the lease, the receiver scans the 5.8 GHz Raceband and shows
+            its spectrum over R1-R8 and the channels that might carry an
+            ANALOG or HDZERO VTX. If no panel answers on I2C the feature
+            stays idle. The I2C GPIOs are removed from browser GPIO control.
             See docs/displays.md (sdkconfig.defaults.esp32c5-oled).
 
     config ESP_SDR_OLED_SDA

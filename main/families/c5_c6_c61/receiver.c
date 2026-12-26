@@ -29,7 +29,7 @@
 #include "burst_version.h"
 #include "spectrum.h"
 #if CONFIG_ESP_SDR_OLED_ENABLED
-#include "oled_waterfall.h"
+#include "oled_display.h"
 #endif
 #if CONFIG_IDF_TARGET_ESP32C61 || CONFIG_IDF_TARGET_ESP32C6
 #include "ring_capture.h"
@@ -223,14 +223,17 @@ static bool spectrum_acquire(unsigned n, unsigned rate, const uint32_t **data, u
 }
 
 #if CONFIG_ESP_SDR_OLED_ENABLED
-/* While no host holds the lease, the stand-alone display uses the widest C5
- * PHY bandwidth path (mode 1, about 48 MHz). Restore the host's BANDWIDTH and
- * ALPF choices before any host command runs. */
+/* While no host holds the lease, the stand-alone display retunes across the
+ * Raceband channels and uses the widest C5 PHY bandwidth path (mode 1, about
+ * 48 MHz). Restore the host's tuning, BANDWIDTH and ALPF choices before any
+ * host command runs. */
 static bool display_mode;
+static unsigned display_saved_frequency;
 static unsigned display_saved_channel_mode;
 static int display_saved_analog_filter;
 static void display_mode_enter(void) {
     if (display_mode) return;
+    display_saved_frequency = frequency_mhz;
     display_saved_channel_mode = rx_channel_mode;
     display_saved_analog_filter = rx_analog_filter;
     rx_channel_mode = rx_bandwidth_phy_mode(0);
@@ -241,6 +244,7 @@ static void display_mode_enter(void) {
 }
 static void display_mode_leave(void) {
     if (!display_mode) return;
+    frequency_mhz = display_saved_frequency;
     rx_channel_mode = display_saved_channel_mode;
     rx_analog_filter = display_saved_analog_filter;
     rx_ready = false;
@@ -259,10 +263,10 @@ static void oled_retune(unsigned mhz) {
 static void oled_idle(bool host_active) {
     if (host_active) {
         display_mode_leave();
-        oled_waterfall_step(frequency_mhz, true, oled_acquire, oled_retune);
+        oled_display_step(true, oled_acquire, oled_retune);
     } else {
         display_mode_enter();
-        oled_waterfall_step(frequency_mhz, false, oled_acquire, oled_retune);
+        oled_display_step(false, oled_acquire, oled_retune);
     }
 }
 #endif
@@ -364,7 +368,8 @@ void app_main(void) {
     ESP_ERROR_CHECK(usb_serial_jtag_driver_uninstall());
     burst_serial_init();
 #if CONFIG_ESP_SDR_OLED_ENABLED
-    if (oled_waterfall_init(frequency_mhz)) burst_serial_set_idle(oled_idle);
+    burst_serial_set_passive(oled_display_passive);
+    if (oled_display_init()) burst_serial_set_idle(oled_idle);
 #endif
     burst_serial_serve(handle_command);
 }
@@ -379,7 +384,7 @@ static void handle_command(char *line) {
     if (ring_probe_command(line)) return;
 #endif
 #if CONFIG_ESP_SDR_OLED_ENABLED
-    if (oled_waterfall_command(line)) return;
+    if (oled_display_command(line)) return;
 #endif
 #if CONFIG_IDF_TARGET_ESP32C61 || CONFIG_IDF_TARGET_ESP32C6
     if (ring_test(line)) return;

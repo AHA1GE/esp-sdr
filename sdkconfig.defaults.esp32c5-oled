@@ -1,4 +1,4 @@
-# ESP32-C5 with 128x64 SSD1306 OLED: stand-alone spectrum/waterfall.
+# ESP32-C5 with 128x64 SSD1306 OLED: stand-alone 5.8 GHz Raceband VTX monitor.
 # Build with SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.esp32c5-oled"
 # (see docs/displays.md).
 CONFIG_ESP_SDR_OLED_ENABLED=y
