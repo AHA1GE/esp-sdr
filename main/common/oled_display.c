@@ -315,6 +315,7 @@ static void process_snapshot(const uint32_t *words, unsigned count) {
 /* Turn the max-held bins of the channel just captured into its panorama columns. */
 static void finish_channel(void) {
     const unsigned base = s->channel * OLED_COLS_PER_CHANNEL;
+    uint8_t db[OLED_COLS_PER_CHANNEL];
     for (unsigned j = 0; j < OLED_COLS_PER_CHANNEL; j++) {
         unsigned first, end;
         oled_column_bins(j, &first, &end);
@@ -325,8 +326,16 @@ static void finish_channel(void) {
             sum += s->peak[d];
             count++;
         }
-        s->col_db[base + j] = count ? spectrum_mean_power_code((float)sum / (float)count) : 0;
+        db[j] = count ? spectrum_mean_power_code((float)sum / (float)count) : 0;
     }
+    for (unsigned j = 0; j < OLED_COLS_PER_CHANNEL; j++) {
+        if (!oled_column_has_spur(s->channel, j)) continue;
+        unsigned quiet = 0xff;
+        if (j) quiet = db[j - 1];
+        if (j + 1 < OLED_COLS_PER_CHANNEL && db[j + 1] < quiet) quiet = db[j + 1];
+        if (quiet != 0xff) db[j] = (uint8_t)quiet;
+    }
+    memcpy(s->col_db + base, db, sizeof(db));
     memset(s->peak, 0, sizeof(s->peak));
     memset(&s->dc, 0, sizeof(s->dc));
     s->snapshots = 0;
@@ -341,7 +350,11 @@ static void finish_sweep(void) {
             s->ema[ch] = raw[ch];
         else
             oled_ema_update(&s->ema[ch], &raw[ch]);
-        s->kind[ch] = oled_classify(&s->ema[ch]);
+        /* The smoothed metrics debounce weak signals; the raw check keeps a
+         * lagging centroid from accepting a strong off-centre burst (seen on
+         * hardware). Both have to agree. */
+        const oled_vtx_kind_t smoothed = oled_classify(&s->ema[ch]);
+        s->kind[ch] = oled_classify(&raw[ch]) == smoothed ? smoothed : OLED_VTX_NONE;
     }
     s->col_valid = true;
     s->sweeps++;

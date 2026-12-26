@@ -45,8 +45,14 @@ of two spectral probes, `ANALOG?` or `HDZERO?`:
   HDZero scan (`hdz_worth_trying`) and its flat-block judge. Both HDZero's wide
   and narrow modes fit its width bounds.
 
+Known C5 board spurs (the widscan58 list in `oled_probe.h`) are masked per
+column, so the strong spur beside R8 is not read as an analog VTX.
+
 The probes, thresholds, columns and EMA are in `oled_probe.h`; the layout and
-drawing are in `oled_display.c`. They are spectral heuristics only — no decoder
+drawing are in `oled_display.c`. A candidate needs both the smoothed metrics
+and the current sweep's raw metrics to agree: the EMA debounces weak signals,
+while the raw check stops a strong off-centre burst from being carried by a
+lagging centroid. The probes are spectral heuristics only — no decoder
 runs. That is why every entry carries `?` under `MAYBE VTX`: Wi-Fi bursts,
 board spurs, a strong analog signal or a VTX on a non-Raceband channel can
 produce a false candidate. Treat the list as a prompt for where to tune, not

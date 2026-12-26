@@ -46,17 +46,28 @@ _Static_assert(OLED_CHANNELS * OLED_COLS_PER_CHANNEL == OLED_W, "one channel til
 static const uint16_t oled_channel_mhz[OLED_CHANNELS] = {5658, 5695, 5732, 5769,
                                                           5806, 5843, 5880, 5917};
 
+/* C5 board spurs from widscan58's c5_spurs_khz, at fixed RF wherever the LO
+ * tunes. 5920 MHz is 3 MHz from R8; left in, its column mean still looks like
+ * an analog signal there. finish_channel replaces a spur's column with the
+ * quieter adjacent column. 5600 and 5712 sit outside or at a tile edge. */
+static const uint16_t oled_spur_mhz[] = {5600, 5680, 5712, 5760, 5840, 5920};
+
 /* HDZero's wide mode is specified at 27 MHz and measured filling about
  * 23.4 MHz; its narrow mode is 17 MHz. The guard starts outside even the full
  * 27 MHz channel width, so a wide signal cannot lift its own noise floor. */
 #define OLED_GUARD_OFF_MHZ 14.0f
 #define OLED_WIDE_OFF_MHZ 10.0f
 
-/* widscan58 SIGNAL is SNR >= 6 dB in its +/-5 MHz RSSI window; a TX more than
- * 5 MHz off a Raceband channel is another channel's VTX. */
+/* widscan58 SIGNAL is SNR >= 6 dB in its +/-5 MHz RSSI window, over a floor
+ * taken from the whole passband. Here the floor is the lower of two 2-column
+ * guard means and sits below the mean noise; noise-only frames on the bench
+ * C5 reached 6.7 dB. 9 dB leaves margin while staying far below a real VTX
+ * (tens of dB over the floor). The centroid of the real R1 VTX on the bench
+ * stayed within 1.4 MHz; off-Raceband signals and nearby Wi-Fi were 5 MHz or
+ * more off, so 4 MHz separates them. */
 #define OLED_ANALOG_WINDOW_MHZ 5.0f
-#define OLED_ANALOG_MIN_DB 6.0f
-#define OLED_ANALOG_CENTER_MAX_MHZ 5.0f
+#define OLED_ANALOG_MIN_DB 9.0f
+#define OLED_ANALOG_CENTER_MAX_MHZ 4.0f
 
 /* fpvDROID: kHdzLook = 10 MHz, kHdzMinDb = 6 dB, kHdzShare = 0.6. Its judge
  * wants a flat block 12-31 MHz wide (22-31 MHz for HDZero wide, 14-22 MHz for
@@ -106,6 +117,17 @@ static inline float oled_column_offset_mhz(unsigned j) {
  * and its tick sit on this boundary. */
 static inline unsigned oled_channel_center_x(unsigned ch) {
     return ch * OLED_COLS_PER_CHANNEL + OLED_COLS_PER_CHANNEL / 2;
+}
+
+static inline bool oled_column_has_spur(unsigned ch, unsigned j) {
+    const float center = (float)oled_channel_mhz[ch] + oled_column_offset_mhz(j);
+    const float lo = center - 0.5f * OLED_COL_MHZ;
+    const float hi = center + 0.5f * OLED_COL_MHZ;
+    for (unsigned k = 0; k < sizeof(oled_spur_mhz) / sizeof(oled_spur_mhz[0]); k++) {
+        const float spur = (float)oled_spur_mhz[k];
+        if (spur >= lo && spur < hi) return true;
+    }
+    return false;
 }
 
 /* Display-order FFT bins (offset = (d - N/2) * bin) whose centres fall in column j. */

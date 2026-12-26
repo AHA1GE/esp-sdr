@@ -68,6 +68,8 @@ static size_t reply_len;
 unsigned spectrum_dc_mode = 1;
 static int64_t fake_now;
 static unsigned fake_lo;
+static unsigned fake_tone_lo = 5658;
+static double fake_tone_hz = 2500000.0;
 static uint32_t fake_words[SNAPSHOT];
 
 bool burst_serial_send(const void *data, size_t size) {
@@ -164,13 +166,18 @@ static void fill_channel(uint8_t pano[OLED_W], unsigned ch, const float *rel) {
 }
 static bool fake_acquire(unsigned n, unsigned rate, const uint32_t **data, unsigned *elapsed) {
     assert(n == SNAPSHOT && rate == 0);
-    memset(fake_words, 0, sizeof(fake_words));
-    if (fake_lo == 5658) { /* one CW tone 2.5 MHz above R1 */
-        for (unsigned i = 0; i < n; i++) {
-            double ph = 2 * M_PI * 2500000.0 * i / 80000000.0;
-            int iv = (int)lrint(220 * cos(ph)), qv = (int)lrint(-220 * sin(ph));
-            fake_words[i] = (uint32_t)(iv & 0x3ff) | ((uint32_t)(qv & 0x3ff) << 10);
+    uint32_t seed = 0x12345678u ^ fake_lo;
+    for (unsigned i = 0; i < n; i++) {
+        seed = seed * 1664525u + 1013904223u;
+        int iv = (int)((seed >> 22) & 0x7f) - 64;
+        seed = seed * 1664525u + 1013904223u;
+        int qv = (int)((seed >> 22) & 0x7f) - 64;
+        if (fake_lo == fake_tone_lo) {
+            double ph = 2 * M_PI * fake_tone_hz * i / 80000000.0;
+            iv += (int)lrint(30 * cos(ph));
+            qv += (int)lrint(-30 * sin(ph));
         }
+        fake_words[i] = (uint32_t)(iv & 0x3ff) | ((uint32_t)(qv & 0x3ff) << 10);
     }
     *data = fake_words;
     *elapsed = 200;
@@ -284,6 +291,40 @@ int main(void) {
     assert(peak_j == 9);
     assert(s->ema[0].v[OLED_M_ANALOG_CENTER_MHZ] > 2.0f);
     assert(s->ema[0].v[OLED_M_ANALOG_CENTER_MHZ] < 5.0f);
+
+    /* A CW tone 3 MHz above R8 is the C5's 5920 MHz board spur. Its column
+     * (j9) is replaced by the quieter neighbour, so R8 is not a candidate. */
+    fake_tone_lo = 5917;
+    fake_tone_hz = 3000000.0;
+    for (unsigned step = 0; step < OLED_CHANNELS; step++) {
+        oled_display_step(false, fake_acquire, fake_retune);
+        assert(fake_lo == want_lo[(step + 1) % OLED_CHANNELS]);
+    }
+    assert(s->sweeps == 2);
+    assert(s->kind[7] == OLED_VTX_NONE);
+    /* R1's raw metrics are now noise, so it clears at once although its EMA
+     * is still above threshold. */
+    assert(s->kind[0] == OLED_VTX_NONE);
+    assert(strstr(say("OLED?"), "R1=") == 0 && strstr(say("OLED?"), "R8=") == 0);
+    assert(s->col_db[7 * OLED_COLS_PER_CHANNEL + 9] ==
+           (s->col_db[7 * OLED_COLS_PER_CHANNEL + 8] < s->col_db[7 * OLED_COLS_PER_CHANNEL + 10] ?
+                s->col_db[7 * OLED_COLS_PER_CHANNEL + 8] :
+                s->col_db[7 * OLED_COLS_PER_CHANNEL + 10]));
+
+    /* A strong off-centre burst (7 MHz above R3) must not be listed even
+     * when a lagging EMA centroid would pass: the raw sweep has to agree. */
+    memset(&s->ema[2], 0, sizeof(s->ema[2]));
+    s->ema[2].v[OLED_M_ANALOG_SNR_DB] = 30.0f;
+    fake_tone_lo = 5732;
+    fake_tone_hz = 7000000.0;
+    for (unsigned step = 0; step < OLED_CHANNELS; step++) {
+        oled_display_step(false, fake_acquire, fake_retune);
+        assert(fake_lo == want_lo[(step + 1) % OLED_CHANNELS]);
+    }
+    assert(s->sweeps == 3);
+    assert(oled_classify(&s->ema[2]) == OLED_VTX_ANALOG);
+    assert(s->kind[2] == OLED_VTX_NONE);
+    assert(strstr(say("OLED?"), "R3=") == 0);
 
     puts("oled display tests passed");
     return 0;

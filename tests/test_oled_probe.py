@@ -78,6 +78,14 @@ int main(void) {
     assert(oled_bin_is_dc(127) && oled_bin_is_dc(128) && oled_bin_is_dc(129));
     assert(!oled_bin_is_dc(126) && !oled_bin_is_dc(130));
 
+    /* C5 board spurs land in these columns; 5920 is the one 3 MHz from R8. */
+    assert(oled_column_has_spur(7, 9));  /* 5920 */
+    assert(oled_column_has_spur(3, 4));  /* 5760 */
+    assert(oled_column_has_spur(5, 6));  /* 5840 */
+    assert(oled_column_has_spur(1, 1));  /* 5680 */
+    assert(oled_column_has_spur(1, 15)); /* 5712 */
+    assert(!oled_column_has_spur(7, 8) && !oled_column_has_spur(0, 0));
+
     /* Noise alone, 500 frames: nothing is listed. */
     for (uint32_t seed = 1; seed <= 500; seed++) {
         noise_all(seed);
@@ -106,6 +114,30 @@ int main(void) {
     const float analog[OLED_COLS_PER_CHANNEL] = {0, 0, 1, 3, 8, 15, 24, 30, 32, 26, 16, 8, 3, 1, 0, 0};
     set_channel(0, analog);
     for (unsigned ch = 0; ch < OLED_CHANNELS; ch++) expect_kind("analog R1", ch, ch == 0 ? OLED_VTX_ANALOG : OLED_VTX_NONE);
+
+    /* Real captures from the bench C5: an analog VTX on R1 (left) and Wi-Fi
+     * around 5745 MHz landing 7 MHz above R3's centre (right). The VTX has a
+     * peaking, asymmetric spectrum, so it must not be called HDZERO; the
+     * Wi-Fi burst is rejected by its centre, not by its strength. */
+    noise_all(21);
+    const float real_r1[OLED_COLS_PER_CHANNEL] = {9,   8,  6,  6, 12, 16, 33, 44,
+                                                   44, 32, 34, 20,  8, -5, -1,  0};
+    set_channel(0, real_r1);
+    for (unsigned ch = 0; ch < OLED_CHANNELS; ch++)
+        expect_kind("bench analog R1", ch, ch == 0 ? OLED_VTX_ANALOG : OLED_VTX_NONE);
+    noise_all(22);
+    const float bench_wifi[OLED_COLS_PER_CHANNEL] = {0, 0, 0, -2, -1, -4, -1, -1,
+                                                      1, 26, 49, 49, 23, 40, 3, -4};
+    set_channel(2, bench_wifi);
+    for (unsigned ch = 0; ch < OLED_CHANNELS; ch++) expect_kind("off-centre Wi-Fi R3", ch, OLED_VTX_NONE);
+
+    /* A moderate on-channel burst (about 8 dB over the floor) sits below the
+     * calibrated analog threshold; noise-only frames on the bench C5 reached
+     * 6.7 dB, so it must not be listed. */
+    noise_all(20);
+    const float burst[OLED_COLS_PER_CHANNEL] = {0, 0, 0, 1, 2, 4, 6, 8, 10, 8, 6, 4, 2, 1, 0, 0};
+    set_channel(0, burst);
+    for (unsigned ch = 0; ch < OLED_CHANNELS; ch++) expect_kind("moderate burst", ch, OLED_VTX_NONE);
 
     /* HDZero wide on R5: 23.4 MHz of flat OFDM, about 20 dB over the floor.
      * Only R5 is listed, as HDZERO. */
