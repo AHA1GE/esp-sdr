@@ -105,7 +105,7 @@ typedef struct {
 typedef enum { OLED_VTX_NONE = 0, OLED_VTX_ANALOG, OLED_VTX_HDZERO } oled_vtx_kind_t;
 
 static inline const char *oled_vtx_name(oled_vtx_kind_t kind) {
-    return kind == OLED_VTX_ANALOG ? "ANALOG" : kind == OLED_VTX_HDZERO ? "HDZERO" : "-";
+    return kind == OLED_VTX_ANALOG ? "ANA" : kind == OLED_VTX_HDZERO ? "HDZ" : "-";
 }
 
 /* Offset of column j's centre from its channel's nominal frequency. */

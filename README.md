@@ -89,9 +89,10 @@ See [s31-streaming.md](docs/s31-streaming.md).
 
 **Stand-alone display** (optional ESP32-C5 build): a 5.8 GHz Raceband
 spectrum on a 128×64 SSD1306 OLED, marked R1–R8, and a list of channels that
-might carry an active analog or HDZero VTX. No host computer is needed; a USB
-or UART host still gets the full protocol and pauses the display while it
-holds the lease. See [displays.md](docs/displays.md).
+might carry an active analog or HDZero VTX; a short IQ check confirms CVBS
+line sync or HDZero cyclic prefix before dropping the `?`. No host computer
+is needed; a USB or UART host still gets the full protocol and pauses the
+display while it holds the lease. See [displays.md](docs/displays.md).
 
 ![Gqrx displaying an LTE signal at 2.63 GHz, continuously sampled at 40 MSa/s over Ethernet with an ESP32-S31 and SoapyESPSDR.](docs/gqrx-esp-sdr.png)
 

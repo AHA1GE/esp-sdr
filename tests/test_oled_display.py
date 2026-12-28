@@ -71,6 +71,8 @@ static unsigned fake_lo;
 static unsigned fake_tone_lo = 5658;
 static double fake_tone_hz = 2500000.0;
 static uint32_t fake_words[SNAPSHOT];
+static unsigned fake_trait_kind, fake_trait_lo;
+static uint32_t trait_rng;
 
 bool burst_serial_send(const void *data, size_t size) {
     assert(reply_len + size < sizeof(reply));
@@ -144,6 +146,8 @@ static void apply_pano(const uint8_t pano[OLED_W]) {
     oled_metrics_t raw[OLED_CHANNELS];
     memcpy(s->col_db, pano, OLED_W);
     oled_probe(s->col_db, raw);
+    memset(s->confirmed, 0, sizeof(s->confirmed));
+    s->confirming = false;
     for (unsigned ch = 0; ch < OLED_CHANNELS; ch++) {
         s->ema[ch] = raw[ch];
         s->kind[ch] = oled_classify(&raw[ch]);
@@ -164,8 +168,67 @@ static void fill_channel(uint8_t pano[OLED_W], unsigned ch, const float *rel) {
     for (unsigned j = 0; j < OLED_COLS_PER_CHANNEL; j++)
         pano[ch * OLED_COLS_PER_CHANNEL + j] = (uint8_t)lrintf(100.0f + rel[j]);
 }
+static double trait_rnd(void) {
+    trait_rng = trait_rng * 1664525u + 1013904223u;
+    return (double)(trait_rng >> 8) / (double)0xffffffu * 2.0 - 1.0;
+}
+static void trait_word(unsigned i, double iv, double qv) {
+    if (iv > 511) iv = 511;
+    if (iv < -512) iv = -512;
+    if (qv > 511) qv = 511;
+    if (qv < -512) qv = -512;
+    fake_words[i] = ((uint32_t)lrint(iv) & 0x3ffu) | (((uint32_t)lrint(qv) & 0x3ffu) << 10);
+}
+static void fill_cvbs_words(unsigned n, double fs, uint32_t seed) {
+    trait_rng = seed;
+    const unsigned line = (unsigned)llround(64e-6 * fs);
+    const unsigned sync = (unsigned)llround(4.7e-6 * fs);
+    const unsigned blank = (unsigned)llround(10e-6 * fs);
+    double phase = 0.0;
+    for (unsigned i = 0; i < n; i++) {
+        const unsigned p = i % line;
+        double v;
+        if (p < sync) v = -1.0;
+        else if (p < blank) v = 0.0;
+        else if (p < blank + sync) v = 0.2;
+        else v = 0.2 + 0.6 * trait_rnd();
+        phase += 2.0 * M_PI * 3.0e6 * v / fs;
+        trait_word(i, 200.0 * cos(phase) + 8.0 * trait_rnd(), 200.0 * sin(phase) + 8.0 * trait_rnd());
+    }
+}
+static void fill_cp_words(unsigned n, uint32_t seed) {
+    trait_rng = seed;
+    const double fs = (double)OLED_TRAIT_RATE_HZ;
+    const unsigned body = (unsigned)lround((double)OLED_HDZ_FFT * fs / (double)OLED_HDZ_REF_HZ);
+    const unsigned cp = (unsigned)lround((double)OLED_HDZ_CP * fs / (double)OLED_HDZ_REF_HZ);
+    const unsigned symbol = body + cp;
+    static double br[2048], bi[2048];
+    unsigned at = 0;
+    while (at < n) {
+        for (unsigned j = 0; j < body; j++) { br[j] = trait_rnd(); bi[j] = trait_rnd(); }
+        for (unsigned p = 0; p < symbol && at < n; p++, at++) {
+            const unsigned j = p < cp ? body - cp + p : p - cp;
+            trait_word(at, 200.0 * br[j] + 12.0 * trait_rnd(), 200.0 * bi[j] + 12.0 * trait_rnd());
+        }
+    }
+}
 static bool fake_acquire(unsigned n, unsigned rate, const uint32_t **data, unsigned *elapsed) {
-    assert(n == SNAPSHOT && rate == 0);
+    assert(n == SNAPSHOT && (rate == 0 || rate == 1));
+    if (fake_trait_kind && fake_lo == fake_trait_lo) {
+        if (fake_trait_kind == 1) {
+            if (rate == 0) fill_cvbs_words(n, 80000000.0, 0x1234u ^ fake_lo);
+            else fill_cvbs_words(n, 40000000.0, 0x1234u ^ fake_lo);
+            *data = fake_words;
+            *elapsed = 200;
+            return true;
+        }
+        if (fake_trait_kind == 2 && rate == 1) {
+            fill_cp_words(n, 0x5678u ^ fake_lo);
+            *data = fake_words;
+            *elapsed = 200;
+            return true;
+        }
+    }
     uint32_t seed = 0x12345678u ^ fake_lo;
     for (unsigned i = 0; i < n; i++) {
         seed = seed * 1664525u + 1013904223u;
@@ -184,8 +247,13 @@ static bool fake_acquire(unsigned n, unsigned rate, const uint32_t **data, unsig
     return true;
 }
 static void fake_retune(unsigned mhz) { fake_lo = mhz; }
+static void run_sweep(void) {
+    for (unsigned step = 0; step < OLED_CHANNELS; step++) oled_display_step(false, fake_acquire, fake_retune);
+    while (s->confirming) oled_display_step(false, fake_acquire, fake_retune);
+}
 
 int main(void) {
+    setvbuf(stdout, NULL, _IONBF, 0);
     assert(oled_display_init());
 
     /* Initial frame: header, R labels, scanning message, all inside the panel. */
@@ -212,7 +280,7 @@ int main(void) {
     fill_channel(pano, 4, wide);
     fill_channel(pano, 6, narrow);
     apply_pano(pano);
-    assert(strcmp(say("OLED?"), "OLED PRESENT ON 1 40 R1=ANALOG,R5=HDZERO,R7=HDZERO\n") == 0);
+    assert(strcmp(say("OLED?"), "OLED PRESENT ON 1 40 R1=ANA?,R5=HDZ?,R7=HDZ?\n") == 0);
     d = say("OLEDDUMP");
     assert(row_pixels(dump_row(0)) > 10);
     for (unsigned y = 13; y < 34; y++) assert(row_pixels(dump_row(y)) > 0); /* R1, R5, R7 bars */
@@ -226,8 +294,8 @@ int main(void) {
     for (unsigned ch = 0; ch < OLED_CHANNELS; ch++) fill_channel(pano, ch, ch & 1 ? wide : analog);
     apply_pano(pano);
     const char *all = say("OLED?");
-    assert(strstr(all, "R1=ANALOG,R2=HDZERO,R3=ANALOG,R4=HDZERO,") != 0);
-    assert(strstr(all, "R7=ANALOG,R8=HDZERO\n") != 0);
+    assert(strstr(all, "R1=ANA?,R2=HDZ?,R3=ANA?,R4=HDZ?,") != 0);
+    assert(strstr(all, "R7=ANA?,R8=HDZ?\n") != 0);
     d = say("OLEDDUMP");
     assert(row_pixels(dump_row(44)) > 20);
     assert(row_pixels(dump_row(51)) > 20);
@@ -266,21 +334,29 @@ int main(void) {
     assert(!oled_display_command("OLEDMODE 0"));
 
     /* Full sweep with fake RF: eight channel retunes, one sweep, and a CW
-     * tone 2.5 MHz above R1 is listed as R1 ANALOG only. */
+     * tone 2.5 MHz above R1 is a spectral candidate only: the trait pass
+     * rejects it, so it stays R1=ANA?. */
     const unsigned want_lo[OLED_CHANNELS] = {5658, 5695, 5732, 5769, 5806, 5843, 5880, 5917};
-    for (unsigned step = 0; step < OLED_CHANNELS; step++) {
+    fake_tone_lo = 5658;
+    fake_tone_hz = 2500000.0;
+    for (unsigned step = 0; step < OLED_CHANNELS - 1u; step++) {
         oled_display_step(false, fake_acquire, fake_retune);
         assert(fake_lo == want_lo[(step + 1) % OLED_CHANNELS]);
     }
+    oled_display_step(false, fake_acquire, fake_retune);
+    assert(s->confirming && s->confirm_ch == 0 && fake_lo == want_lo[7]);
+    while (s->confirming) oled_display_step(false, fake_acquire, fake_retune);
+    assert(fake_lo == want_lo[0]);
     assert(s->sweeps == 1);
     const char *q = say("OLED?");
     assert(strncmp(q, "OLED PRESENT ON 1 ", 18) == 0);
-    assert(strstr(q, "R1=ANALOG") != 0);
-    assert(strstr(q, "HDZERO") == 0);
+    assert(strstr(q, "R1=ANA?") != 0);
+    assert(strstr(q, "HDZ") == 0);
     assert(strstr(q, "R2=") == 0 && strstr(q, "R3=") == 0 && strstr(q, "R4=") == 0 &&
            strstr(q, "R5=") == 0 && strstr(q, "R6=") == 0 && strstr(q, "R7=") == 0 &&
            strstr(q, "R8=") == 0);
     assert(s->kind[0] == OLED_VTX_ANALOG);
+    assert(!s->confirmed[0]);
     for (unsigned ch = 1; ch < OLED_CHANNELS; ch++) assert(s->kind[ch] == OLED_VTX_NONE);
     /* The +2.5 MHz tone lands in column 9, the right of the two centre
      * columns: the display order and the I/Q conjugation are the right way
@@ -325,6 +401,58 @@ int main(void) {
     assert(oled_classify(&s->ema[2]) == OLED_VTX_ANALOG);
     assert(s->kind[2] == OLED_VTX_NONE);
     assert(strstr(say("OLED?"), "R3=") == 0);
+
+    /* Real CVBS-like FM on R1 passes the line-sync trait check and drops
+     * the '?'. */
+    fake_tone_lo = 0;
+    fake_trait_kind = 1;
+    fake_trait_lo = 5658;
+    for (unsigned step = 0; step < OLED_CHANNELS; step++) {
+        oled_display_step(false, fake_acquire, fake_retune);
+        if (step < OLED_CHANNELS - 1u) assert(fake_lo == want_lo[step + 1]);
+    }
+    assert(s->confirming && s->confirm_ch == 0);
+    while (s->confirming) oled_display_step(false, fake_acquire, fake_retune);
+    assert(s->sweeps == 4);
+    assert(s->kind[0] == OLED_VTX_ANALOG && s->confirmed[0]);
+    q = say("OLED?");
+    assert(strstr(q, "R1=ANA") != 0 && strstr(q, "R1=ANA?") == 0);
+    assert(strstr(q, "HDZ") == 0);
+
+    /* Wide flat spectrum on R5 flags HDZERO; the CP trait confirms it.
+     * The spectral shape was already covered above, so feed the panorama
+     * straight into finish_sweep and exercise the confirmation pass. */
+    fake_trait_kind = 2;
+    fake_trait_lo = 5806;
+    fill_noise(pano, 4);
+    fill_channel(pano, 4, wide);
+    memcpy(s->col_db, pano, OLED_W);
+    oled_metrics_t raw[OLED_CHANNELS];
+    oled_probe(s->col_db, raw);
+    for (unsigned ch = 0; ch < OLED_CHANNELS; ch++) s->ema[ch] = raw[ch];
+    s->confirming = false;
+    finish_sweep();
+    assert(s->confirming && s->confirm_ch == 4);
+    while (s->confirming) oled_display_step(false, fake_acquire, fake_retune);
+    assert(s->sweeps == 5);
+    assert(s->kind[4] == OLED_VTX_HDZERO && s->confirmed[4]);
+    q = say("OLED?");
+    assert(strstr(q, "R5=HDZ") != 0 && strstr(q, "R5=HDZ?") == 0);
+    assert(strstr(q, "R1=") == 0);
+
+    /* A wide candidate whose IQ has no cyclic prefix stays unconfirmed. */
+    fake_trait_kind = 3;
+    fake_trait_lo = 5806;
+    memcpy(s->col_db, pano, OLED_W);
+    oled_probe(s->col_db, raw);
+    for (unsigned ch = 0; ch < OLED_CHANNELS; ch++) s->ema[ch] = raw[ch];
+    s->confirming = false;
+    finish_sweep();
+    assert(s->confirming && s->confirm_ch == 4);
+    while (s->confirming) oled_display_step(false, fake_acquire, fake_retune);
+    assert(s->sweeps == 6);
+    assert(s->kind[4] == OLED_VTX_HDZERO && !s->confirmed[4]);
+    assert(strstr(say("OLED?"), "R5=HDZ?") != 0);
 
     puts("oled display tests passed");
     return 0;

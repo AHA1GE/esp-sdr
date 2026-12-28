@@ -26,8 +26,8 @@ R1  R2  R3  R4  R5  R6  R7  R8
       spectrum, R1-R8 on the channel centres
 ----------------------------------------
 MAYBE VTX
-R1 ANALOG?   R5 HDZERO?
-R6 ANALOG?
+R1 ANA?   R5 HDZ?
+R6 ANA
 ```
 
 The top line names the band. R1–R8 label the channel centres in place of
@@ -37,11 +37,11 @@ FFT bins, normalised to that channel's own noise floor (the guard columns at
 the ends of its tile).
 
 The lower part lists the Raceband channels whose smoothed spectrum passes one
-of two spectral probes, `ANALOG?` or `HDZERO?`:
+of two spectral probes, shown as `ANA?` or `HDZ?`:
 
-- **ANALOG** is the RSSI-window probe from widscan58: power around the channel
+- **ANA** is the RSSI-window probe from widscan58: power around the channel
   over its floor, with the excess power centred on the channel.
-- **HDZERO** is a wide, flat block on the channel, adapted from fpvDROID's
+- **HDZ** is a wide, flat block on the channel, adapted from fpvDROID's
   HDZero scan (`hdz_worth_trying`) and its flat-block judge. Both HDZero's wide
   and narrow modes fit its width bounds.
 
@@ -52,11 +52,21 @@ The probes, thresholds, columns and EMA are in `oled_probe.h`; the layout and
 drawing are in `oled_display.c`. A candidate needs both the smoothed metrics
 and the current sweep's raw metrics to agree: the EMA debounces weak signals,
 while the raw check stops a strong off-centre burst from being carried by a
-lagging centroid. The probes are spectral heuristics only — no decoder
-runs. That is why every entry carries `?` under `MAYBE VTX`: Wi-Fi bursts,
-board spurs, a strong analog signal or a VTX on a non-Raceband channel can
-produce a false candidate. Treat the list as a prompt for where to tune, not
-as a confirmation that a VTX is on the air.
+lagging centroid.
+
+After a sweep, each candidate triggers a confirmation pass on that channel.
+It captures short 40 MS/s IQ snapshots and checks a coding trait in
+`oled_traits.h`:
+
+- **ANA** is confirmed when the FM discriminator repeats at a CVBS horizontal
+  line period (PAL or NTSC).
+- **HDZ** is confirmed when the IQ has a repeated cyclic-prefix correlation at
+  HDZero's OFDM symbol geometry.
+
+A passing trait drops the `?`; a failing candidate keeps it, and is retried on
+the next sweep. This is trait confirmation only — no video, FEC or packet
+decoder runs — so entries under `MAYBE VTX` still prompt where to tune rather
+than recover the stream.
 
 While a host holds the lease the panel shows `USB HOST` and no RF capture is
 made for the display. Read-only OLED queries (below) are passive: they neither
@@ -80,7 +90,7 @@ globals. The I²C GPIOs are removed from browser GPIO control.
 
 | Command | Reply |
 | --- | --- |
-| `OLED?` | Panel presence, on/off, completed sweeps, FFTs in the last sweep, candidate list (`-` or `R1=ANALOG,R5=HDZERO`) |
+| `OLED?` | Panel presence, on/off, completed sweeps, FFTs in the last sweep, candidate list (`-` or `R1=ANA?,R5=HDZ`) |
 | `OLEDLINE` | The 8 channel floors followed by the 128 panorama columns, in 1 dB codes |
 | `OLEDDUMP` | The frame buffer as 64 lines of `#`/`.`, then `END <sweeps>` |
 | `OLED ON` / `OLED OFF` | Enable or blank the panel; the next scan starts fresh |

@@ -11,8 +11,11 @@
  *
  * After a sweep, oled_probe.h turns the panorama into raw metrics, smooths
  * them with an EMA and classifies each channel as a possible ANALOG or HDZERO
- * VTX. The top of the panel is the 5.8 GHz spectrum with R1-R8 on the channel
- * centres in place of frequency numbers; the lower part lists candidates.
+ * VTX. A candidate then triggers a short confirmation pass on that channel:
+ * oled_traits.h checks the IQ for CVBS line-sync periodicity or HDZero's
+ * cyclic prefix. The top of the panel is the 5.8 GHz spectrum with R1-R8 on
+ * the channel centres in place of frequency numbers; the lower part lists
+ * candidates, with '?' until the trait check confirms them.
  *
  * Unlike the other targets, C5 static RAM has almost no headroom next to the
  * RF dump reservation, so every display buffer is allocated on the heap.
@@ -21,6 +24,7 @@
 #include "oled_display.h"
 #include "burst_serial.h"
 #include "oled_probe.h"
+#include "oled_traits.h"
 #include "spectrum_dc.h"
 #include "spectrum_fft.h"
 #include "spectrum_math.h"
@@ -43,6 +47,8 @@
 #define DWELL_US 15000
 #define DISPLAY_FLOOR_DB 2.0f
 #define DISPLAY_RANGE_DB 22.0f
+#define CONFIRM_TRIES 6u
+#define CONFIRM_PASSES 3u
 
 /* Vertical layout, all rows 5 pixels tall (3x5 glyphs). */
 #define RULE_Y 5
@@ -82,6 +88,10 @@ typedef struct {
     unsigned rotating_block;
     oled_metrics_t ema[OLED_CHANNELS];
     oled_vtx_kind_t kind[OLED_CHANNELS];
+    bool confirmed[OLED_CHANNELS];
+    bool confirming, confirm_tune;
+    unsigned confirm_ch, confirm_tries, confirm_passes;
+    oled_trait_ws_t trait_ws;
 } oled_state_t;
 
 static oled_state_t *s;
@@ -236,7 +246,8 @@ static void render(bool host_active) {
     for (unsigned ch = 0; ch < OLED_CHANNELS; ch++) {
         if (s->kind[ch] == OLED_VTX_NONE) continue;
         char entry[16];
-        snprintf(entry, sizeof(entry), "R%u %s?", ch + 1, oled_vtx_name(s->kind[ch]));
+        snprintf(entry, sizeof(entry), "R%u %s%s", ch + 1, oled_vtx_name(s->kind[ch]),
+                 s->confirmed[ch] ? "" : "?");
         const int x = (int)(shown % LIST_COLUMNS) * LIST_COL_X;
         const int y = (int)LIST_ROW_Y + (int)(shown / LIST_COLUMNS) * LIST_ROW_STEP;
         text(x, y, entry);
@@ -345,6 +356,7 @@ static void finish_channel(void) {
 static void finish_sweep(void) {
     oled_metrics_t raw[OLED_CHANNELS];
     oled_probe(s->col_db, raw);
+    memset(s->confirmed, 0, sizeof(s->confirmed));
     for (unsigned ch = 0; ch < OLED_CHANNELS; ch++) {
         if (s->sweeps == 0)
             s->ema[ch] = raw[ch];
@@ -355,6 +367,16 @@ static void finish_sweep(void) {
          * hardware). Both have to agree. */
         const oled_vtx_kind_t smoothed = oled_classify(&s->ema[ch]);
         s->kind[ch] = oled_classify(&raw[ch]) == smoothed ? smoothed : OLED_VTX_NONE;
+    }
+    s->confirming = false;
+    for (unsigned ch = 0; ch < OLED_CHANNELS; ch++) {
+        if (s->kind[ch] == OLED_VTX_NONE) continue;
+        s->confirming = true;
+        s->confirm_ch = ch;
+        s->confirm_tries = 0;
+        s->confirm_passes = 0;
+        s->confirm_tune = true;
+        break;
     }
     s->col_valid = true;
     s->sweeps++;
@@ -367,6 +389,8 @@ static void finish_sweep(void) {
 /* Drop all state of a sweep in progress; keep the last completed panorama. */
 static void restart_dwell(void) {
     s->need_tune = true;
+    s->confirming = false;
+    s->confirm_tune = false;
     s->channel = 0;
     s->snapshots = 0;
     s->dwell_start = 0;
@@ -385,6 +409,7 @@ static void reset_scan(void) {
     memset(s->col_db, 0, sizeof(s->col_db));
     memset(s->ema, 0, sizeof(s->ema));
     memset(s->kind, 0, sizeof(s->kind));
+    memset(s->confirmed, 0, sizeof(s->confirmed));
 }
 
 static void maybe_text(char *out, size_t size) {
@@ -393,12 +418,55 @@ static void maybe_text(char *out, size_t size) {
     if (!s) return;
     for (unsigned ch = 0; ch < OLED_CHANNELS; ch++) {
         if (s->kind[ch] == OLED_VTX_NONE) continue;
-        int n = snprintf(out + used, size - used, "%sR%u=%s", used ? "," : "", ch + 1,
-                         oled_vtx_name(s->kind[ch]));
+        int n = snprintf(out + used, size - used, "%sR%u=%s%s", used ? "," : "", ch + 1,
+                         oled_vtx_name(s->kind[ch]), s->confirmed[ch] ? "" : "?");
         if (n < 0 || (size_t)n >= size - used) break;
         used += (size_t)n;
     }
     if (!used) snprintf(out, size, "-");
+}
+
+/* Move to the next spectral candidate, or finish the confirmation pass.
+ * After the pass the normal scan restarts with a fresh tune of R1. */
+static void confirm_advance(void) {
+    s->confirming = false;
+    for (unsigned ch = s->confirm_ch + 1u; ch < OLED_CHANNELS; ch++) {
+        if (s->kind[ch] == OLED_VTX_NONE) continue;
+        s->confirming = true;
+        s->confirm_ch = ch;
+        s->confirm_tries = 0;
+        s->confirm_passes = 0;
+        s->confirm_tune = true;
+        return;
+    }
+    s->confirm_tune = false;
+    s->need_tune = true;
+    render(false);
+    panel_flush();
+}
+
+/* One 40 MS/s snapshot per call keeps the loop responsive and lets the host
+ * lease preempt the pass. A candidate is confirmed after CONFIRM_PASSES
+ * passing snapshots, and given up after CONFIRM_TRIES attempts. */
+static void confirm_step(spectrum_acquire_fn acquire, oled_retune_fn retune) {
+    if (s->confirm_tune) {
+        s->confirm_tune = false;
+        retune(oled_channel_mhz[s->confirm_ch]);
+        return;
+    }
+    const uint32_t *words = NULL;
+    unsigned elapsed = 0;
+    bool passed = false;
+    if (acquire(SNAPSHOT, OLED_TRAIT_RATE_CODE, &words, &elapsed))
+        passed = oled_trait_confirm(s->kind[s->confirm_ch], words, SNAPSHOT, &s->trait_ws, NULL);
+    s->confirm_tries++;
+    if (passed) s->confirm_passes++;
+    if (s->confirm_passes >= CONFIRM_PASSES) {
+        s->confirmed[s->confirm_ch] = true;
+        confirm_advance();
+    } else if (s->confirm_tries >= CONFIRM_TRIES) {
+        confirm_advance();
+    }
 }
 
 /* ---- Public ----------------------------------------------------------- */
@@ -435,6 +503,11 @@ void oled_display_step(bool host_active, spectrum_acquire_fn acquire, oled_retun
     }
     s->host_shown = false;
 
+    if (s->confirming) {
+        confirm_step(acquire, retune);
+        return;
+    }
+
     if (s->need_tune) {
         s->need_tune = false;
         memset(s->peak, 0, sizeof(s->peak));
@@ -454,7 +527,7 @@ void oled_display_step(bool host_active, spectrum_acquire_fn acquire, oled_retun
     if (s->snapshots && s->dwell_start && now - s->dwell_start >= DWELL_US) {
         finish_channel();
         if (s->channel == 0) finish_sweep();
-        retune(oled_channel_mhz[s->channel]);
+        if (!s->confirming) retune(oled_channel_mhz[s->channel]);
         s->dwell_start = 0;
     }
 }
